@@ -10,6 +10,7 @@ import android.view.Gravity
 import android.widget.*
 import android.graphics.Typeface
 import org.json.JSONObject
+import java.util.Locale
 
 class MainActivity : Activity() {
 
@@ -82,14 +83,15 @@ class MainActivity : Activity() {
 
         result = TextView(this).apply {
             text = """
-                V1 = -- %
+                ⚽ EN ATTENTE D'ANALYSE
 
-                X = -- %
+                V1 : --
+                X  : --
+                V2 : --
 
-                V2 = -- %
-
-                EN ATTENTE D'ANALYSE
+                Importez une capture pour commencer.
             """.trimIndent()
+
             textSize = 18f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
@@ -97,7 +99,18 @@ class MainActivity : Activity() {
         }
 
         val notice = TextView(this).apply {
-            text = "Les probabilités sont des estimations basées sur les informations visibles. Elles ne garantissent pas le résultat du match."
+            text = """
+                ⚠️ IMPORTANT
+
+                Les probabilités sont calculées à partir
+                des cotes détectées.
+
+                Elles ne prédisent pas avec certitude
+                le résultat d'un match virtuel.
+
+                Aucun résultat n'est garanti.
+            """.trimIndent()
+
             textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(Color.LTGRAY)
@@ -141,6 +154,7 @@ class MainActivity : Activity() {
             if (selectedUri != null) {
                 imageInfo.text = "✓ CAPTURE D'ÉCRAN IMPORTÉE"
                 status.text = "● IMAGE PRÊTE POUR L'IA"
+                status.setTextColor(Color.CYAN)
             } else {
                 imageInfo.text = "Impossible de sélectionner l'image."
             }
@@ -161,7 +175,10 @@ class MainActivity : Activity() {
         }
 
         status.text = "● CONNEXION AU SERVEUR IA..."
+        status.setTextColor(Color.CYAN)
+
         result.text = "Envoi de la capture et analyse en cours..."
+
         analyzeButton.isEnabled = false
 
         ServerApi.analyzeImage(
@@ -173,14 +190,30 @@ class MainActivity : Activity() {
                 try {
                     val data = JSONObject(jsonResult)
 
-                    val team1 = data.optString(
-                        "team_v1", "Non détectée"
+                    val team1 = getValue(data, "team_v1")
+                    val team2 = getValue(data, "team_v2")
+                    val tournament = getValue(data, "tournament")
+
+                    val odds1 = getValue(data, "odds_v1")
+                    val oddsX = getValue(data, "odds_x")
+                    val odds2 = getValue(data, "odds_v2")
+
+                    val probabilityText = calculateProbabilities(
+                        data.opt("odds_v1"),
+                        data.opt("odds_x"),
+                        data.opt("odds_v2")
                     )
-                    val team2 = data.optString(
-                        "team_v2", "Non détectée"
+
+                    val analysis = getValue(data, "analysis")
+
+                    val confidence = getValue(
+                        data,
+                        "confidence"
                     )
-                    val tournament = data.optString(
-                        "tournament", "Non détecté"
+
+                    val complete = data.optBoolean(
+                        "complete",
+                        false
                     )
 
                     result.text = """
@@ -195,37 +228,49 @@ class MainActivity : Activity() {
 
                         COTES DÉTECTÉES
 
-                        V1 : ${showValue(data, "odds_v1")}
-                        X  : ${showValue(data, "odds_x")}
-                        V2 : ${showValue(data, "odds_v2")}
+                        V1 : $odds1
+                        X  : $oddsX
+                        V2 : $odds2
 
                         ━━━━━━━━━━━━━━━
 
-                        PROBABILITÉS ESTIMÉES
+                        PROBABILITÉS NORMALISÉES
 
-                        V1 : ${showValue(data, "probability_v1")} %
-                        X  : ${showValue(data, "probability_x")} %
-                        V2 : ${showValue(data, "probability_v2")} %
+                        $probabilityText
 
                         ━━━━━━━━━━━━━━━
 
                         ANALYSE IA :
 
-                        ${data.optString("analysis", "Aucune analyse disponible")}
+                        $analysis
 
-                        CONFIANCE :
-                        ${data.optString("confidence", "Non précisée")}
+                        ━━━━━━━━━━━━━━━
+
+                        QUALITÉ DE LECTURE IA :
+                        $confidence
 
                         ANALYSE COMPLÈTE :
-                        ${if (data.optBoolean("complete")) "OUI" else "NON"}
+                        ${if (complete) "OUI" else "NON"}
+
+                        ━━━━━━━━━━━━━━━
+
+                        ⚠️ Ces probabilités sont calculées
+                        à partir des cotes détectées.
+
+                        Elles ne garantissent jamais
+                        le résultat du match.
                     """.trimIndent()
 
                     status.text = "● ANALYSE IA TERMINÉE"
                     status.setTextColor(Color.GREEN)
 
                 } catch (e: Exception) {
-                    result.text = "Erreur de lecture de la réponse IA : ${e.message}"
-                    status.text = "● ERREUR"
+
+                    result.text =
+                        "Erreur de lecture de la réponse IA : ${e.message}"
+
+                    status.text = "● ERREUR DE LECTURE"
+                    status.setTextColor(Color.RED)
                 }
 
                 analyzeButton.isEnabled = true
@@ -244,22 +289,93 @@ class MainActivity : Activity() {
 
                 status.text = "● ERREUR SERVEUR"
                 status.setTextColor(Color.RED)
+
                 analyzeButton.isEnabled = true
             }
         )
     }
 
-    private fun showValue(
+    private fun calculateProbabilities(
+        value1: Any?,
+        valueX: Any?,
+        value2: Any?
+    ): String {
+
+        val odds1 = parseOdds(value1)
+        val oddsX = parseOdds(valueX)
+        val odds2 = parseOdds(value2)
+
+        if (odds1 == null || oddsX == null || odds2 == null) {
+            return """
+                V1 : Indisponible
+                X  : Indisponible
+                V2 : Indisponible
+
+                Une ou plusieurs cotes sont absentes
+                ou invalides.
+            """.trimIndent()
+        }
+
+        val raw1 = 1.0 / odds1
+        val rawX = 1.0 / oddsX
+        val raw2 = 1.0 / odds2
+
+        val total = raw1 + rawX + raw2
+
+        if (total <= 0.0 || !total.isFinite()) {
+            return "Calcul impossible."
+        }
+
+        val probability1 = (raw1 / total) * 100.0
+        val probabilityX = (rawX / total) * 100.0
+        val probability2 = (raw2 / total) * 100.0
+
+        return """
+            V1 : ${formatPercent(probability1)} %
+            X  : ${formatPercent(probabilityX)} %
+            V2 : ${formatPercent(probability2)} %
+
+        """.trimIndent()
+    }
+
+    private fun parseOdds(value: Any?): Double? {
+
+        if (value == null || value == JSONObject.NULL) {
+            return null
+        }
+
+        val number = value.toString()
+            .trim()
+            .replace(",", ".")
+            .toDoubleOrNull()
+
+        return if (number != null &&
+            number.isFinite() &&
+            number > 1.0
+        ) {
+            number
+        } else {
+            null
+        }
+    }
+
+    private fun formatPercent(value: Double): String {
+        return String.format(Locale.US, "%.2f", value)
+    }
+
+    private fun getValue(
         data: JSONObject,
         key: String
     ): String {
+
         val value = data.opt(key)
 
-        return if (value == null ||
+        return if (
+            value == null ||
             value == JSONObject.NULL ||
-            value.toString() == ""
+            value.toString().isBlank()
         ) {
-            "--"
+            "Non détecté"
         } else {
             value.toString()
         }

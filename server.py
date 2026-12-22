@@ -13,13 +13,13 @@ logger = logging.getLogger("analyzer")
 
 app = FastAPI(
     title="Analyzer Virtuel Par IA",
-    version="1.0.0"
+    version="2.0.0"
 )
 
 api_key = os.environ.get("GEMINI_API_KEY")
 
 if not api_key:
-    logger.error("GEMINI_API_KEY is missing from environment variables")
+    logger.error("GEMINI_API_KEY is missing")
 
 client = genai.Client(api_key=api_key) if api_key else None
 
@@ -28,7 +28,8 @@ client = genai.Client(api_key=api_key) if api_key else None
 def home():
     return {
         "status": "online",
-        "server": "Analyzer Virtuel Par IA"
+        "server": "Analyzer Virtuel Par IA",
+        "version": "2.0.0"
     }
 
 
@@ -69,41 +70,80 @@ async def analyze(image: UploadFile = File(...)):
         )
 
     prompt = """
-Tu es un assistant d'analyse de captures de matchs
-de football virtuel.
+Tu es un système spécialisé dans l'analyse
+des captures d'écran de football virtuel.
 
-Examine attentivement cette image.
+ÉTAPE 1 : IDENTIFICATION DU SPORT
 
-Extrais les noms des équipes V1 et V2, les cotes V1,
-X et V2, ainsi que le tournoi si visible.
+Examine attentivement l'image.
 
-Ne devine jamais une cote manquante ou illisible.
+Détermine si elle montre clairement un match
+de FOOTBALL VIRTUEL.
 
-Calcule les probabilités implicites normalisées
-si les trois cotes sont valides.
+Attention :
+- Le hockey sur glace n'est pas du football.
+- Le basketball n'est pas du football.
+- Le football réel n'est pas du football virtuel.
+- Ne confonds jamais les noms des équipes.
+- Ne déduis pas qu'un match est virtuel uniquement
+  parce qu'il possède des cotes.
 
-Ces probabilités sont des estimations et ne garantissent
-jamais le résultat réel d'un match virtuel.
+is_virtual_football doit être true uniquement
+si l'image montre clairement du football virtuel.
 
-Ne prétends jamais connaître le résultat à l'avance.
+Si le sport ou le type de match est incertain,
+utilise false.
 
-Réponds uniquement avec un objet JSON valide contenant :
-team_v1, team_v2, tournament,
-odds_v1, odds_x, odds_v2,
-probability_v1, probability_x, probability_v2,
-analysis, confidence, complete.
+ÉTAPE 2 : EXTRACTION
 
-Utilise null pour les valeurs inconnues.
-Les cotes et probabilités doivent être des nombres
-ou null. confidence doit être un nombre ou null.
+Si c'est bien du football virtuel, extrais :
+
+- team_v1 : équipe 1
+- team_v2 : équipe 2
+- tournament : compétition si visible
+- odds_v1 : cote V1
+- odds_x : cote match nul
+- odds_v2 : cote V2
+
+Ne devine jamais une information illisible.
+Utilise null si une donnée est inconnue.
+
+ÉTAPE 3 : ANALYSE
+
+Fais une courte analyse descriptive des
+informations réellement visibles.
+
+Ne prétends jamais connaître le résultat futur.
+Ne donne aucune garantie de gain.
+
+Réponds uniquement avec un objet JSON valide.
+
+Format obligatoire :
+
+{
+  "sport_type": "football virtuel, hockey, basketball, autre ou inconnu",
+  "is_virtual_football": false,
+  "team_v1": null,
+  "team_v2": null,
+  "tournament": null,
+  "odds_v1": null,
+  "odds_x": null,
+  "odds_v2": null,
+  "analysis": "Explication basée sur l'image",
+  "confidence": null,
+  "complete": false
+}
+
+Les cotes doivent être des nombres ou null.
+confidence doit être un nombre entre 0 et 1 ou null.
 complete doit être true ou false.
 """
 
     try:
-        logger.info("Début de l'analyse avec Gemini")
+        logger.info("Début de l'analyse Gemini")
 
         response = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
+            model="gemini-2.5-flash",
             contents=[
                 prompt,
                 types.Part.from_bytes(
@@ -122,13 +162,35 @@ complete doit être true ou false.
             raise ValueError("Réponse vide de Gemini")
 
         output = output.strip()
-
         output = re.sub(r"^```(?:json)?\s*", "", output)
         output = re.sub(r"\s*```$", "", output)
 
         result = json.loads(output)
 
-        logger.info("Analyse terminée avec succès")
+        if not isinstance(result, dict):
+            raise ValueError("Réponse JSON invalide")
+
+        is_virtual = result.get("is_virtual_football")
+
+        if not isinstance(is_virtual, bool):
+            result["is_virtual_football"] = False
+
+        if not result.get("sport_type"):
+            result["sport_type"] = "inconnu"
+
+        if not result["is_virtual_football"]:
+            result["analysis"] = (
+                "Cette image ne peut pas être confirmée "
+                "comme un match de football virtuel. "
+                "Aucune analyse de football virtuel "
+                "ne doit être effectuée."
+            )
+            result["complete"] = False
+
+        logger.info(
+            "Analyse terminée. Football virtuel : %s",
+            result["is_virtual_football"]
+        )
 
         return {
             "success": True,
@@ -137,10 +199,9 @@ complete doit être true ou false.
         }
 
     except Exception as error:
-        logger.exception("ERREUR PENDANT L'ANALYSE GEMINI")
+        logger.exception("ERREUR GEMINI")
 
         raise HTTPException(
             status_code=500,
             detail=f"{type(error).__name__}: {str(error)[:500]}"
         )
-        

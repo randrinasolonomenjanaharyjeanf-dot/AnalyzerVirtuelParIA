@@ -85,13 +85,8 @@ class MainActivity : Activity() {
             text = """
                 ⚽ EN ATTENTE D'ANALYSE
 
-                V1 : --
-                X  : --
-                V2 : --
-
                 Importez une capture pour commencer.
             """.trimIndent()
-
             textSize = 18f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
@@ -105,12 +100,9 @@ class MainActivity : Activity() {
                 Les probabilités sont calculées à partir
                 des cotes détectées.
 
-                Elles ne prédisent pas avec certitude
-                le résultat d'un match virtuel.
-
-                Aucun résultat n'est garanti.
+                Elles ne garantissent jamais
+                le résultat d'un match.
             """.trimIndent()
-
             textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(Color.LTGRAY)
@@ -176,8 +168,7 @@ class MainActivity : Activity() {
 
         status.text = "● CONNEXION AU SERVEUR IA..."
         status.setTextColor(Color.CYAN)
-
-        result.text = "Envoi de la capture et analyse en cours..."
+        result.text = "Analyse de l'image en cours..."
 
         analyzeButton.isEnabled = false
 
@@ -190,84 +181,114 @@ class MainActivity : Activity() {
                 try {
                     val data = JSONObject(jsonResult)
 
-                    val team1 = getValue(data, "team_v1")
-                    val team2 = getValue(data, "team_v2")
-                    val tournament = getValue(data, "tournament")
-
-                    val odds1 = getValue(data, "odds_v1")
-                    val oddsX = getValue(data, "odds_x")
-                    val odds2 = getValue(data, "odds_v2")
-
-                    val probabilityText = calculateProbabilities(
-                        data.opt("odds_v1"),
-                        data.opt("odds_x"),
-                        data.opt("odds_v2")
-                    )
-
-                    val analysis = getValue(data, "analysis")
-
-                    val confidence = getValue(
-                        data,
-                        "confidence"
-                    )
-
-                    val complete = data.optBoolean(
-                        "complete",
+                    val isVirtual = data.optBoolean(
+                        "is_virtual_football",
                         false
                     )
 
-                    result.text = """
-                        ⚽ MATCH ANALYSÉ
+                    val sportType = getValue(data, "sport_type")
 
-                        $team1  VS  $team2
+                    if (!isVirtual) {
 
-                        TOURNOI :
-                        $tournament
+                        result.text = """
+                            ⚠️ MATCH NON CONFIRMÉ
 
-                        ━━━━━━━━━━━━━━━
+                            SPORT DÉTECTÉ :
+                            $sportType
 
-                        COTES DÉTECTÉES
+                            ━━━━━━━━━━━━━━━
 
-                        V1 : $odds1
-                        X  : $oddsX
-                        V2 : $odds2
+                            Cette image n'a pas été
+                            confirmée comme un match
+                            de football virtuel.
 
-                        ━━━━━━━━━━━━━━━
+                            Aucune probabilité ne sera
+                            calculée.
 
-                        PROBABILITÉS NORMALISÉES
+                            Veuillez importer une capture
+                            claire de Virtual Football.
+                        """.trimIndent()
 
-                        $probabilityText
+                        status.text = "● IMAGE NON VALIDÉE"
+                        status.setTextColor(Color.RED)
 
-                        ━━━━━━━━━━━━━━━
+                    } else {
 
-                        ANALYSE IA :
+                        val team1 = getValue(data, "team_v1")
+                        val team2 = getValue(data, "team_v2")
+                        val tournament = getValue(data, "tournament")
 
-                        $analysis
+                        val odds1 = data.opt("odds_v1")
+                        val oddsX = data.opt("odds_x")
+                        val odds2 = data.opt("odds_v2")
 
-                        ━━━━━━━━━━━━━━━
+                        val probabilityText =
+                            calculateProbabilities(
+                                odds1,
+                                oddsX,
+                                odds2
+                            )
 
-                        QUALITÉ DE LECTURE IA :
-                        $confidence
+                        val analysis = getValue(data, "analysis")
+                        val confidence = getValue(data, "confidence")
+                        val complete = data.optBoolean(
+                            "complete",
+                            false
+                        )
 
-                        ANALYSE COMPLÈTE :
-                        ${if (complete) "OUI" else "NON"}
+                        result.text = """
+                            ⚽ VIRTUAL FOOTBALL CONFIRMÉ
 
-                        ━━━━━━━━━━━━━━━
+                            $team1 VS $team2
 
-                        ⚠️ Ces probabilités sont calculées
-                        à partir des cotes détectées.
+                            TOURNOI :
+                            $tournament
 
-                        Elles ne garantissent jamais
-                        le résultat du match.
-                    """.trimIndent()
+                            ━━━━━━━━━━━━━━━
 
-                    status.text = "● ANALYSE IA TERMINÉE"
-                    status.setTextColor(Color.GREEN)
+                            COTES DÉTECTÉES
+
+                            V1 : ${formatOdds(odds1)}
+                            X  : ${formatOdds(oddsX)}
+                            V2 : ${formatOdds(odds2)}
+
+                            ━━━━━━━━━━━━━━━
+
+                            PROBABILITÉS NORMALISÉES
+
+                            $probabilityText
+
+                            ━━━━━━━━━━━━━━━
+
+                            ANALYSE IA :
+
+                            $analysis
+
+                            ━━━━━━━━━━━━━━━
+
+                            QUALITÉ DE LECTURE IA :
+                            $confidence
+
+                            ANALYSE COMPLÈTE :
+                            ${if (complete) "OUI" else "NON"}
+
+                            ━━━━━━━━━━━━━━━
+
+                            ⚠️ Ces probabilités sont
+                            basées sur les cotes détectées.
+
+                            Elles ne garantissent jamais
+                            le résultat du match.
+                        """.trimIndent()
+
+                        status.text = "● ANALYSE IA TERMINÉE"
+                        status.setTextColor(Color.GREEN)
+                    }
 
                 } catch (e: Exception) {
 
                     result.text =
-                        "Erreur de lecture de la réponse IA : ${e.message}"
+                        "Erreur de lecture : ${e.message}"
 
                     status.text = "● ERREUR DE LECTURE"
                     status.setTextColor(Color.RED)
@@ -311,8 +332,7 @@ class MainActivity : Activity() {
                 X  : Indisponible
                 V2 : Indisponible
 
-                Une ou plusieurs cotes sont absentes
-                ou invalides.
+                Cotes absentes ou invalides.
             """.trimIndent()
         }
 
@@ -326,15 +346,14 @@ class MainActivity : Activity() {
             return "Calcul impossible."
         }
 
-        val probability1 = (raw1 / total) * 100.0
-        val probabilityX = (rawX / total) * 100.0
-        val probability2 = (raw2 / total) * 100.0
+        val p1 = raw1 / total * 100.0
+        val px = rawX / total * 100.0
+        val p2 = raw2 / total * 100.0
 
         return """
-            V1 : ${formatPercent(probability1)} %
-            X  : ${formatPercent(probabilityX)} %
-            V2 : ${formatPercent(probability2)} %
-
+            V1 : ${formatPercent(p1)} %
+            X  : ${formatPercent(px)} %
+            V2 : ${formatPercent(p2)} %
         """.trimIndent()
     }
 
@@ -349,14 +368,17 @@ class MainActivity : Activity() {
             .replace(",", ".")
             .toDoubleOrNull()
 
-        return if (number != null &&
+        return if (
+            number != null &&
             number.isFinite() &&
             number > 1.0
-        ) {
-            number
-        } else {
-            null
-        }
+        ) number else null
+    }
+
+    private fun formatOdds(value: Any?): String {
+        return parseOdds(value)?.let {
+            String.format(Locale.US, "%.2f", it)
+        } ?: "--"
     }
 
     private fun formatPercent(value: Double): String {

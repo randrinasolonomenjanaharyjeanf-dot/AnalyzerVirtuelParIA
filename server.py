@@ -3,6 +3,7 @@ import os
 import json
 import logging
 import re
+import asyncio
 from typing import Optional
 
 from fastapi import FastAPI, UploadFile, File, HTTPException
@@ -18,11 +19,14 @@ logger = logging.getLogger("analyzer")
 
 app = FastAPI(
     title="Analyzer Virtuel Par IA",
-    version="3.0.0"
+    version="4.0.0"
 )
 
 MODEL_NAME = "gemini-3.8-flash"
+
 MAX_IMAGE_SIZE = 10 * 1024 * 1024
+
+MAX_ATTEMPTS = 2
 
 api_key = os.getenv("GEMINI_API_KEY")
 
@@ -30,7 +34,7 @@ client = (
     genai.Client(
         api_key=api_key,
         http_options=types.HttpOptions(
-            timeout=120000
+            timeout=45000
         )
     )
     if api_key else None
@@ -52,7 +56,7 @@ def home():
     return {
         "status": "online",
         "server": "Analyzer Virtuel Par IA",
-        "version": "3.0.0",
+        "version": "4.0.0",
         "model": MODEL_NAME
     }
 
@@ -71,6 +75,7 @@ def health():
 # ==========================================
 
 def clean_json(text: str) -> dict:
+
     text = text.strip()
 
     text = re.sub(
@@ -155,6 +160,33 @@ def invalid_result(message):
         "complete": False,
         "warning": "Aucune prédiction garantie."
     }
+
+
+def get_error_code(error):
+
+    code = getattr(error, "code", None)
+
+    if code is None:
+        code = getattr(error, "status_code", None)
+
+    if code is not None:
+        try:
+            return int(code)
+        except (ValueError, TypeError):
+            pass
+
+    message = str(error)
+
+    if "504" in message or "DEADLINE_EXCEEDED" in message:
+        return 504
+
+    if "503" in message or "UNAVAILABLE" in message:
+        return 503
+
+    if "429" in message or "RESOURCE_EXHAUSTED" in message:
+        return 429
+
+    return None
 
 
 # ==========================================
@@ -247,6 +279,69 @@ Aucun texte en dehors du JSON.
 
 
 # ==========================================
+# GEMINI ANALYSIS WITH RETRY
+# ==========================================
+
+async def analyze_with_gemini(data, mime_type):
+
+    for attempt in range(MAX_ATTEMPTS):
+
+        try:
+
+            logger.info(
+                "Gemini analysis attempt %s/%s",
+                attempt + 1,
+                MAX_ATTEMPTS
+            )
+
+            response = await client.aio.models.generate_content(
+
+                model=MODEL_NAME,
+
+                contents=[
+                    PROMPT,
+                    types.Part.from_bytes(
+                        data=data,
+                        mime_type=mime_type
+                    )
+                ],
+
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    temperature=0.1,
+                    max_output_tokens=1500
+                )
+            )
+
+            if not response.text:
+                raise ValueError("Réponse vide de Gemini.")
+
+            return clean_json(response.text)
+
+        except Exception as error:
+
+            error_code = get_error_code(error)
+
+            logger.warning(
+                "Gemini error: code=%s attempt=%s",
+                error_code,
+                attempt + 1
+            )
+
+            if error_code in (503, 504) and attempt < MAX_ATTEMPTS - 1:
+
+                logger.warning(
+                    "Nouvelle tentative dans 3 secondes..."
+                )
+
+                await asyncio.sleep(3)
+
+                continue
+
+            raise
+
+
+# ==========================================
 # IMAGE ANALYSIS
 # ==========================================
 
@@ -254,12 +349,14 @@ Aucun texte en dehors du JSON.
 async def analyze(image: UploadFile = File(...)):
 
     if client is None:
+
         raise HTTPException(
             status_code=500,
             detail="GEMINI_API_KEY manquant sur Render."
         )
 
     if image.content_type not in ALLOWED_TYPES:
+
         raise HTTPException(
             status_code=400,
             detail="Format JPG, PNG ou WEBP requis."
@@ -268,12 +365,14 @@ async def analyze(image: UploadFile = File(...)):
     data = await image.read()
 
     if not data:
+
         raise HTTPException(
             status_code=400,
             detail="Image vide."
         )
 
     if len(data) > MAX_IMAGE_SIZE:
+
         raise HTTPException(
             status_code=413,
             detail="Image supérieure à 10 MB."
@@ -286,30 +385,10 @@ async def analyze(image: UploadFile = File(...)):
             MODEL_NAME
         )
 
-        # APPEL GEMINI ASYNCHRONE
-        response = await client.aio.models.generate_content(
-
-            model=MODEL_NAME,
-
-            contents=[
-                PROMPT,
-                types.Part.from_bytes(
-                    data=data,
-                    mime_type=image.content_type
-                )
-            ],
-
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                temperature=0.1,
-                max_output_tokens=1500
-            )
+        detected = await analyze_with_gemini(
+            data,
+            image.content_type
         )
-
-        if not response.text:
-            raise ValueError("Réponse vide de Gemini.")
-
-        detected = clean_json(response.text)
 
         # ======================================
         # VALIDATION MATCH
@@ -382,6 +461,7 @@ async def analyze(image: UploadFile = File(...)):
         confidence = detected.get("confidence")
 
         try:
+
             confidence = float(confidence)
 
             confidence = max(
@@ -390,6 +470,7 @@ async def analyze(image: UploadFile = File(...)):
             )
 
         except (TypeError, ValueError):
+
             confidence = None
 
         # ======================================
@@ -454,38 +535,38 @@ async def analyze(image: UploadFile = File(...)):
 
     except Exception as error:
 
-        logger.exception("Erreur pendant analyse Gemini")
+        logger.exception(
+            "Erreur pendant analyse Gemini"
+        )
 
-        error_message = str(error)
+        error_code = get_error_code(error)
 
-        if (
-            "429" in error_message
-            or "RESOURCE_EXHAUSTED" in error_message
-        ):
+        if error_code == 429:
 
             raise HTTPException(
                 status_code=429,
                 detail="Limite Gemini atteinte. Réessayez plus tard."
             )
 
-        if (
-            "503" in error_message
-            or "UNAVAILABLE" in error_message
-        ):
+        if error_code == 503:
 
             raise HTTPException(
                 status_code=503,
-                detail="Gemini temporairement indisponible."
+                detail="Gemini temporairement indisponible après une nouvelle tentative."
             )
 
-        if (
-            "TIMEOUT" in error_message.upper()
-            or "TIMED OUT" in error_message.upper()
-        ):
+        if error_code == 504:
 
             raise HTTPException(
                 status_code=504,
-                detail="Gemini a dépassé le temps d'attente."
+                detail="Gemini a dépassé le temps d'attente après une nouvelle tentative."
+            )
+
+        if isinstance(error, (json.JSONDecodeError, ValueError)):
+
+            raise HTTPException(
+                status_code=502,
+                detail="Réponse Gemini invalide ou vide."
             )
 
         raise HTTPException(
@@ -493,6 +574,6 @@ async def analyze(image: UploadFile = File(...)):
             detail=(
                 f"Erreur serveur : "
                 f"{type(error).__name__}: "
-                f"{error_message[:300]}"
+                f"{str(error)[:300]}"
             )
         )
